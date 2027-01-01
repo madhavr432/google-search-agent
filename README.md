@@ -4,6 +4,8 @@
 
 A lightweight personal AI assistant built with Streamlit, LangChain, LangGraph, and Groq. It streams responses in real time, retains conversation context within a session, and can search Google via the Serper API to answer up-to-date questions.
 
+**Live Demo:** [web-search-agent-madhavr432.streamlit.app](https://web-search-agent-madhavr432.streamlit.app/)
+
 ## Features
 
 - **Real-time streaming chat UI** using Streamlit (`st.chat_input` and `st.chat_message`) with live token updates from `AIMessageChunk`.
@@ -114,6 +116,8 @@ streamlit run bot.py
 Open the local URL displayed in your terminal (typically `http://localhost:8501`), type a question into the **Ask Anything ?** input box, and receive a streamed answer.
 
 ## Deployment (Streamlit Community Cloud)
+
+The app is deployed at [web-search-agent-madhavr432.streamlit.app](https://web-search-agent-madhavr432.streamlit.app/). To deploy your own copy:
 
 1. Push this project to a GitHub repository (make sure `.env` and `.streamlit/secrets.toml` are not committed — both are excluded by `.gitignore`).
 2. Go to [share.streamlit.io](https://share.streamlit.io/) and create a new app connected to your repository.

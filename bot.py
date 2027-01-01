@@ -1,5 +1,7 @@
+import logging
 from dotenv import load_dotenv
 load_dotenv()
+from groq import RateLimitError
 from langchain_groq import ChatGroq
 from langchain_community.utilities import GoogleSerperAPIWrapper
 from langchain.agents import create_agent
@@ -26,18 +28,30 @@ for message in st.session_state.history:
 query = st.chat_input("Ask Anything ?")
 if query:
     st.chat_message("user").markdown(query)
-    st.session_state.history.append({"role":"user","content":query})
-    response = agents.stream(
-        {"messages":[{"role":"user", "content":query}]},
-        {"configurable": {"thread_id":"1"}},
-        stream_mode="messages",
-    )
-    ai_container = st.chat_message("ai")
-    with ai_container:
+    with st.chat_message("ai"):
         space = st.empty()
         message = ""
-        for chunk, metadata in response:
-            if isinstance(chunk, AIMessageChunk) and isinstance(chunk.content, str):
-                message = message + chunk.content
-                space.markdown(message)
-        st.session_state.history.append({"role":"ai","content":message})
+        try:
+            response = agents.stream(
+                {"messages": [{"role": "user", "content": query}]},
+                {"configurable": {"thread_id": "1"}},
+                stream_mode="messages",
+            )
+            for chunk, metadata in response:
+                if isinstance(chunk, AIMessageChunk) and isinstance(chunk.content, str):
+                    message = message + chunk.content
+                    space.markdown(message)
+            st.session_state.history.append({"role": "user", "content": query})
+            st.session_state.history.append({"role": "ai", "content": message})
+        except Exception as e:
+            logging.exception("Error while generating AI response")
+            error_msg = str(e).lower()
+            if (
+                isinstance(e, RateLimitError)
+                or "429" in error_msg
+                or "rate limit" in error_msg
+                or "rate_limit" in error_msg
+            ):
+                st.warning("We are currently experiencing high traffic. Please try again later.")
+            else:
+                st.error("AI service is temporarily unavailable. Please try again later.")

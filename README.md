@@ -13,6 +13,7 @@ A lightweight personal AI assistant built with Streamlit, LangChain, LangGraph, 
 - **Live Google search tool** powered by `GoogleSerperAPIWrapper` (`search.run`), allowing the agent to look up information on the web.
 - **Session-scoped conversation memory** via LangGraph's `MemorySaver` checkpointer stored in `st.session_state`, alongside `st.session_state.history` for rendering past messages.
 - **Environment variable configuration** loaded from `.env` using `load_dotenv()`.
+- **Graceful error handling** that shows friendly alerts for rate limits (`429` / `RateLimitError`) and API failures while logging full tracebacks server-side and keeping chat history clean.
 
 ## Project Structure
 

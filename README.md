@@ -10,10 +10,13 @@ A lightweight personal AI assistant built with Streamlit, LangChain, LangGraph, 
 
 - **Real-time streaming chat UI** using Streamlit (`st.chat_input` and `st.chat_message`) with live token updates from `AIMessageChunk`.
 - **Fast LLM inference** powered by Groq (`ChatGroq`) with the `openai/gpt-oss-20b` model.
-- **Live Google search tool** powered by `GoogleSerperAPIWrapper` (`search.run`), allowing the agent to look up information on the web.
-- **Session-scoped conversation memory** via LangGraph's `MemorySaver` checkpointer stored in `st.session_state`, alongside `st.session_state.history` for rendering past messages.
+- **Live Google & Google News search tool** powered by a dedicated `@tool` (`google_search`) using `GoogleSerperAPIWrapper.results()`, supporting `search_type` (`"search"` / `"news"`) and `time_range` freshness filters (`"day"`, `"week"`, `"month"`, `"year"`, `"any"` via Serper `tbs`). Returns answer box / knowledge graph context plus up to 5 titled, dated results with clickable `[Title (domain)](url)` links (`http`/`https` only, with Markdown/`$` escaping).
+- **Smart search routing & conflict handling** with today's date injected into `system_prompt`, clear static vs. live follow-up rules (re-searching changing data even if asked earlier), instructions to cite exact `[Title (domain)](url)` links, trust newer dated results over older messages, and note conflicting search results instead of silently picking one.
+- **Live search step visibility** using collapsible `st.status(..., type="step")` entries above streamed answers (showing scope such as `Searched Google News (week)`) that replay cleanly across reruns.
+- **Runaway-loop guardrails** enforced via `ToolCallLimitMiddleware` (max **3** `google_search` calls per turn) and `ModelCallLimitMiddleware` (max **5** model calls per turn), with clean status updates for skipped calls and a friendly fallback message if the model limit is hit.
+- **Session-scoped conversation memory** via LangGraph's `MemorySaver` checkpointer stored in `st.session_state`, alongside `st.session_state.history` for rendering past messages and search steps.
 - **Environment variable configuration** loaded from `.env` using `load_dotenv()`.
-- **Graceful error handling** that shows friendly alerts for rate limits (`429` / `RateLimitError`) and API failures while logging full tracebacks server-side and keeping chat history clean.
+- **Graceful error handling** that marks in-flight search steps as failed, shows friendly alerts for rate limits (`429` / `RateLimitError` / `rate_limit`) and API failures, logs full tracebacks server-side, and keeps chat history clean.
 
 ## Project Structure
 
@@ -31,7 +34,7 @@ A lightweight personal AI assistant built with Streamlit, LangChain, LangGraph, 
 ## Tech Stack
 
 - **UI:** [Streamlit](https://streamlit.io/)
-- **Agent & Orchestration:** [LangChain](https://www.langchain.com/) (`create_agent`), [LangGraph](https://langchain-ai.github.io/langgraph/) (`MemorySaver`), `langchain-community`
+- **Agent & Orchestration:** [LangChain](https://www.langchain.com/) (`create_agent`, `@tool`, `ToolCallLimitMiddleware`, `ModelCallLimitMiddleware`), [LangGraph](https://langchain-ai.github.io/langgraph/) (`MemorySaver`), `langchain-community`
 - **LLM Provider:** [Groq](https://groq.com/) (`langchain-groq`, model: `openai/gpt-oss-20b`)
 - **Web Search:** [Serper](https://serper.dev/) (`GoogleSerperAPIWrapper`)
 - **Config:** `python-dotenv` / Streamlit secrets
@@ -138,13 +141,15 @@ The app is deployed at [web-search-agent-madhavr432.streamlit.app](https://web-s
 ## How It Works
 
 1. Loads `GROQ_API_KEY` and `SERPER_API_KEY` from `.env` via `load_dotenv()` (or from root-level Streamlit secrets exposed in `os.environ`).
-2. Initializes `ChatGroq` (`model="openai/gpt-oss-20b"`, `streaming=True`) and `GoogleSerperAPIWrapper` (`tools = [search.run]`).
+2. Initializes `ChatGroq` (`model="openai/gpt-oss-20b"`, `streaming=True`), validates `GoogleSerperAPIWrapper`, and wraps web/news search inside the `google_search` `@tool` with `format_source_link()` for clickable `[Title (domain)](url)` links.
 3. Creates a per-session `MemorySaver` checkpointer and chat `history` list inside `st.session_state`.
-4. Builds the agent with `create_agent`, binding the model, search tool, checkpointer, and system prompt.
-5. Renders previous messages from `st.session_state.history`, accepts user input via `st.chat_input`, streams `AIMessageChunk` text tokens from `agents.stream(..., stream_mode="messages")`, and saves the final reply to `st.session_state.history`.
+4. Builds the agent with `create_agent`, passing the model, `google_search` tool, checkpointer, a date-aware `system_prompt` (routing, re-search, citation, and conflict rules), and per-turn `ToolCallLimitMiddleware` (`3` searches) + `ModelCallLimitMiddleware` (`5` model calls).
+5. Replays previous messages and collapsed `st.status` search steps from `st.session_state.history`, accepts input via `st.chat_input`, streams tokens and tool events using `agents.stream(..., stream_mode=["messages", "updates"])`, and appends the turn only after completion (handling errors cleanly with server-side logging).
 
 ## Notes & Limitations
 
-- **In-memory state only:** Both `MemorySaver` and `st.session_state.history` live in memory; refreshing the session or restarting the app clears the conversation.
+- **In-memory state only:** Both `MemorySaver` and `st.session_state.history` live in memory per browser tab; refreshing or closing the tab clears the conversation.
+- **Old tool outputs stay in thread memory:** `MemorySaver` currently keeps earlier Serper `ToolMessage` results in the conversation thread across turns within a session.
+- **Per-turn limits only:** Search and model caps apply per turn (`run_limit`); there is no per-session `thread_limit` or global rate limit yet.
 - **Single thread per session:** Agent calls currently use a fixed `thread_id` (`"1"`) within each session's checkpointer.
-- **Hardcoded model & prompt:** The Groq model (`openai/gpt-oss-20b`) and system prompt are defined directly in `bot.py`.
+- **Hardcoded configuration:** The Groq model (`openai/gpt-oss-20b`), per-turn limits (`3` / `5`), and system prompt are defined directly in `bot.py`.

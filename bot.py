@@ -1,49 +1,244 @@
 import logging
+from datetime import date
+from typing import Literal
 from dotenv import load_dotenv
 load_dotenv()
 from groq import RateLimitError
 from langchain_groq import ChatGroq
 from langchain_community.utilities import GoogleSerperAPIWrapper
 from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 import streamlit as st
+
+MAX_SEARCHES_PER_TURN = 3
+MAX_MODEL_CALLS_PER_TURN = 5
+TBS_MAP = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
+
 llm = ChatGroq(model="openai/gpt-oss-20b", streaming=True)
 search = GoogleSerperAPIWrapper()
-tools = [search.run]
+
+
+@tool
+def google_search(
+    query: str,
+    search_type: Literal["search", "news"] = "search",
+    time_range: Literal["any", "day", "week", "month", "year"] = "any",
+) -> str:
+    """Search Google for current, real-world, or time-sensitive information.
+
+    Use this tool only when the answer requires up-to-date facts, recent events,
+    live prices/stats, current software versions, specific URLs, or details you
+    are not confident about. Do NOT use it for math, timeless concepts, basic
+    coding help, writing/editing tasks, or follow-ups about static info already
+    answered in the conversation (DO re-search if the user asks again for live
+    or changing data such as prices, weather, scores, or breaking news).
+
+    Args:
+        query: Concise keyword query. Do NOT invent future dates or date ranges.
+        search_type: Use "news" for recent news/developments; "search" otherwise.
+        time_range: Freshness filter ("day", "week", "month", "year", or "any").
+            Use "week" for "this week", "day" for "today", etc.
+    """
+    wrapper = GoogleSerperAPIWrapper(
+        serper_api_key=search.serper_api_key,
+        type=search_type,
+        tbs=TBS_MAP.get(time_range),
+        k=5,
+    )
+    data = wrapper.results(query)
+    lines = []
+
+    answer_box = data.get("answerBox") or {}
+    if answer_box.get("answer") or answer_box.get("snippet"):
+        lines.append(f"Answer: {answer_box.get('answer') or answer_box.get('snippet')}")
+
+    kg = data.get("knowledgeGraph") or {}
+    if kg.get("description"):
+        title = kg.get("title", "").strip()
+        lines.append(f"{title}: {kg['description']}" if title else kg["description"])
+
+    items = (data.get("news" if search_type == "news" else "organic") or [])[:5]
+    for item in items:
+        title = str(item.get("title", "")).strip()
+        date_str = str(item.get("date", "")).strip()
+        snippet = str(item.get("snippet", "")).strip()
+        link = str(item.get("link", "")).strip()
+        meta = f" ({date_str})" if date_str else ""
+        parts = [f"- **{title}**{meta}" if title else "- Result"]
+        if snippet:
+            parts.append(snippet)
+        if link:
+            parts.append(link)
+        lines.append(" — ".join(parts))
+
+    return "\n".join(lines) if lines else "No results found."
+
+
+tools = [google_search]
 if "memory" not in st.session_state:
-    st.session_state.memory= MemorySaver()
+    st.session_state.memory = MemorySaver()
     st.session_state.history = []
+
+today = date.today().strftime("%B %d, %Y")
+system_prompt = (
+    f"You are QuickAnswer, a helpful personal AI assistant. Today's date is {today}.\n\n"
+    "You have access to a `google_search` tool. Decide carefully whether to search:\n"
+    "- Search when the question involves current or recent events, live data (prices, "
+    "weather, scores, stock quotes), latest software/library versions, specific facts "
+    "you are uncertain about, or anything that may have changed recently.\n"
+    "- Do NOT search for math, general programming help, timeless concepts, creative "
+    "writing, or follow-ups about static info already answered in the conversation.\n"
+    "- DO re-search if the user asks again for live or changing data (prices, weather, "
+    "scores, news, versions), even if it was answered earlier in the chat. When a "
+    "newer search result conflicts with an earlier message, always trust the newer "
+    "dated result.\n"
+    "- For recent news (e.g. 'today', 'this week', 'latest'), set `search_type='news'` "
+    "and use `time_range` ('day', 'week', 'month') with a short topic query instead of "
+    "stuffing exact calendar ranges into the query.\n"
+    "- Never invent future dates or future date ranges.\n"
+    "- Make at most 2 searches per question. Summarize the best results you already "
+    "received even if coverage is partial, and mention publication dates when relevant.\n"
+    "- If search results disagree with each other, briefly note the conflict and mention "
+    "both sources/dates instead of quietly picking one."
+)
+
 agents = create_agent(
-    model = llm,
+    model=llm,
     tools=tools,
     checkpointer=st.session_state.memory,
-    system_prompt="you are a personal ai assistant and can search on google as well"
+    system_prompt=system_prompt,
+    middleware=[
+        ToolCallLimitMiddleware(
+            tool_name="google_search",
+            run_limit=MAX_SEARCHES_PER_TURN,
+            exit_behavior="continue",
+        ),
+        ModelCallLimitMiddleware(
+            run_limit=MAX_MODEL_CALLS_PER_TURN,
+            exit_behavior="end",
+        ),
+    ],
 )
+
 st.subheader("QuickAnswer - Answer at the speed of thought")
 for message in st.session_state.history:
     role = message["role"]
     content = message["content"]
-    st.chat_message(role).markdown(content)
+    with st.chat_message(role):
+        for step in message.get("steps", []):
+            status = st.status(step["label"], type="step", state=step["state"])
+            status.markdown(step["detail"])
+        st.markdown(content)
+
+
+def format_search_label(verb: str, query_text: str, args: dict) -> str:
+    kind = "Google News" if args.get("search_type") == "news" else "Google"
+    time_range = args.get("time_range", "any")
+    scope = f" ({time_range})" if time_range and time_range != "any" else ""
+    base = f"{verb} {kind}{scope}"
+    return f'{base}: "{query_text}"' if query_text else base
+
+
 query = st.chat_input("Ask Anything ?")
 if query:
     st.chat_message("user").markdown(query)
     with st.chat_message("ai"):
+        steps_container = st.container()
         space = st.empty()
         message = ""
+        steps = []
+        pending_statuses = {}
+        pending_meta = {}
         try:
             response = agents.stream(
                 {"messages": [{"role": "user", "content": query}]},
                 {"configurable": {"thread_id": "1"}},
-                stream_mode="messages",
+                stream_mode=["messages", "updates"],
             )
-            for chunk, metadata in response:
-                if isinstance(chunk, AIMessageChunk) and isinstance(chunk.content, str):
-                    message = message + chunk.content
-                    space.markdown(message)
+            for mode, payload in response:
+                if mode == "messages":
+                    chunk, metadata = payload
+                    if (
+                        metadata.get("langgraph_node") == "model"
+                        and isinstance(chunk, AIMessageChunk)
+                        and isinstance(chunk.content, str)
+                        and chunk.content
+                    ):
+                        message = message + chunk.content
+                        space.markdown(message)
+                elif mode == "updates":
+                    for node_name, update in payload.items():
+                        if not isinstance(update, dict):
+                            continue
+                        for msg in update.get("messages", []) or []:
+                            if node_name == "model":
+                                for tc in getattr(msg, "tool_calls", []) or []:
+                                    call_id = tc.get("id")
+                                    args = tc.get("args") or {}
+                                    search_query = str(args.get("query", "")).replace("\n", " ").strip()
+                                    label = format_search_label("Searching", search_query, args)
+                                    pending_meta[call_id] = (search_query, args)
+                                    pending_statuses[call_id] = steps_container.status(
+                                        label, type="step", state="running"
+                                    )
+                            elif isinstance(msg, ToolMessage):
+                                call_id = msg.tool_call_id
+                                search_query, args = pending_meta.pop(call_id, ("", {}))
+                                status_obj = pending_statuses.pop(call_id, None)
+                                raw_content = str(msg.content)
+                                if "Tool call limit exceeded" in raw_content:
+                                    final_state = "complete"
+                                    final_label = (
+                                        f'Skipped (search limit reached): "{search_query}"'
+                                        if search_query
+                                        else "Skipped (search limit reached)"
+                                    )
+                                elif msg.status == "error":
+                                    final_state = "error"
+                                    final_label = format_search_label("Search failed on", search_query, args)
+                                else:
+                                    final_state = "complete"
+                                    final_label = format_search_label("Searched", search_query, args)
+                                detail = raw_content.replace("$", r"\$")
+                                if status_obj is None:
+                                    status_obj = steps_container.status(
+                                        final_label, type="step", state=final_state
+                                    )
+                                    status_obj.markdown(detail)
+                                else:
+                                    status_obj.markdown(detail)
+                                    status_obj.update(
+                                        label=final_label, state=final_state, expanded=False
+                                    )
+                                steps.append(
+                                    {
+                                        "label": final_label,
+                                        "detail": detail,
+                                        "state": final_state,
+                                    }
+                                )
+                            elif (
+                                node_name.startswith("ModelCallLimitMiddleware")
+                                and isinstance(msg, AIMessage)
+                                and not message
+                            ):
+                                message = (
+                                    "I hit the search limit before finishing this answer. "
+                                    "Please try a slightly more specific question."
+                                )
+                                space.markdown(message)
             st.session_state.history.append({"role": "user", "content": query})
-            st.session_state.history.append({"role": "ai", "content": message})
+            st.session_state.history.append(
+                {"role": "ai", "content": message, "steps": steps}
+            )
         except Exception as e:
+            for call_id, status_obj in pending_statuses.items():
+                search_query, args = pending_meta.get(call_id, ("", {}))
+                fail_label = format_search_label("Search failed on", search_query, args)
+                status_obj.update(label=fail_label, state="error", expanded=False)
             logging.exception("Error while generating AI response")
             error_msg = str(e).lower()
             if (

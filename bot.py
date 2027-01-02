@@ -1,6 +1,7 @@
 import logging
 from datetime import date
 from typing import Literal
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 load_dotenv()
 from groq import RateLimitError
@@ -19,6 +20,17 @@ TBS_MAP = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}
 
 llm = ChatGroq(model="openai/gpt-oss-20b", streaming=True)
 search = GoogleSerperAPIWrapper()
+
+
+def format_source_link(title: str, link: str) -> str:
+    parsed = urlparse(link)
+    if parsed.scheme not in ("http", "https"):
+        return f"**{title}**" if title else "Result"
+    domain = parsed.netloc.removeprefix("www.") or link
+    label = f"{title} ({domain})" if title else domain
+    safe_label = label.replace("[", "(").replace("]", ")")
+    safe_link = link.replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+    return f"[{safe_label}]({safe_link})"
 
 
 @tool
@@ -67,12 +79,11 @@ def google_search(
         snippet = str(item.get("snippet", "")).strip()
         link = str(item.get("link", "")).strip()
         meta = f" ({date_str})" if date_str else ""
-        parts = [f"- **{title}**{meta}" if title else "- Result"]
+        head = format_source_link(title, link) if link else (f"**{title}**" if title else "Result")
+        entry = f"- {head}{meta}"
         if snippet:
-            parts.append(snippet)
-        if link:
-            parts.append(link)
-        lines.append(" — ".join(parts))
+            entry = f"{entry} — {snippet}"
+        lines.append(entry)
 
     return "\n".join(lines) if lines else "No results found."
 
@@ -101,6 +112,9 @@ system_prompt = (
     "- Never invent future dates or future date ranges.\n"
     "- Make at most 2 searches per question. Summarize the best results you already "
     "received even if coverage is partial, and mention publication dates when relevant.\n"
+    "- When referencing search results, include clickable Markdown source links showing "
+    "both the title and domain (e.g. `[Title (example.com)](url)`), using only exact URLs "
+    "returned by `google_search`.\n"
     "- If search results disagree with each other, briefly note the conflict and mention "
     "both sources/dates instead of quietly picking one."
 )

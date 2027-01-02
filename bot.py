@@ -116,7 +116,11 @@ system_prompt = (
     "both the title and domain (e.g. `[Title (example.com)](url)`), using only exact URLs "
     "returned by `google_search`.\n"
     "- If search results disagree with each other, briefly note the conflict and mention "
-    "both sources/dates instead of quietly picking one."
+    "both sources/dates instead of quietly picking one.\n"
+    "- When you search, always trust the returned search results over your own prior "
+    "knowledge for current or changing facts, and do not fill in missing recent details "
+    "from memory. If a dated search result contradicts what you previously knew, follow "
+    "the source and cite it (briefly noting it may reflect a newer update)."
 )
 
 agents = create_agent(

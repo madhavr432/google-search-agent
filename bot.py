@@ -33,12 +33,29 @@ def format_source_link(title: str, link: str) -> str:
     return f"[{safe_label}]({safe_link})"
 
 
-@tool
+def render_sources(sources: list[dict]) -> None:
+    if not sources:
+        return
+
+    def _fmt(src: dict) -> str:
+        md = src["markdown"].replace("$", r"\$")
+        date_str = src.get("date", "").replace("$", r"\$")
+        return f"- {md} ({date_str})" if date_str else f"- {md}"
+
+    visible = sources[:5]
+    extra = sources[5:]
+    st.markdown("**Sources**\n" + "\n".join(_fmt(src) for src in visible))
+    if extra:
+        with st.expander(f"More sources ({len(extra)})", expanded=False):
+            st.markdown("\n".join(_fmt(src) for src in extra))
+
+
+@tool(response_format="content_and_artifact")
 def google_search(
     query: str,
     search_type: Literal["search", "news"] = "search",
     time_range: Literal["any", "day", "week", "month", "year"] = "any",
-) -> str:
+) -> tuple[str, list[dict]]:
     """Search Google for current, real-world, or time-sensitive information.
 
     Use this tool only when the answer requires up-to-date facts, recent events,
@@ -49,7 +66,8 @@ def google_search(
     or changing data such as prices, weather, scores, or breaking news).
 
     Args:
-        query: Concise keyword query. Do NOT invent future dates or date ranges.
+        query: Concise keyword query. Do NOT hardcode past years unless asked
+            about historical events, and do NOT invent future dates or ranges.
         search_type: Use "news" for recent news/developments; "search" otherwise.
         time_range: Freshness filter ("day", "week", "month", "year", or "any").
             Use "week" for "this week", "day" for "today", etc.
@@ -62,6 +80,7 @@ def google_search(
     )
     data = wrapper.results(query)
     lines = []
+    sources: list[dict] = []
 
     answer_box = data.get("answerBox") or {}
     if answer_box.get("answer") or answer_box.get("snippet"):
@@ -84,8 +103,16 @@ def google_search(
         if snippet:
             entry = f"{entry} — {snippet}"
         lines.append(entry)
+        if link and urlparse(link).scheme in ("http", "https"):
+            sources.append(
+                {
+                    "url": link,
+                    "markdown": head,
+                    "date": date_str,
+                }
+            )
 
-    return "\n".join(lines) if lines else "No results found."
+    return ("\n".join(lines) if lines else "No results found."), sources
 
 
 tools = [google_search]
@@ -94,6 +121,7 @@ if "memory" not in st.session_state:
     st.session_state.history = []
 
 today = date.today().strftime("%B %d, %Y")
+current_year = date.today().year
 system_prompt = (
     f"You are QuickAnswer, a helpful personal AI assistant. Today's date is {today}.\n\n"
     "You have access to a `google_search` tool. Decide carefully whether to search:\n"
@@ -109,12 +137,19 @@ system_prompt = (
     "- For recent news (e.g. 'today', 'this week', 'latest'), set `search_type='news'` "
     "and use `time_range` ('day', 'week', 'month') with a short topic query instead of "
     "stuffing exact calendar ranges into the query.\n"
-    "- Never invent future dates or future date ranges.\n"
+    f"- Never hardcode a past year in search queries unless the user explicitly asks "
+    f"about historical events; omit the year or use {current_year}. Never invent "
+    "future dates or future date ranges.\n"
     "- Make at most 2 searches per question. Summarize the best results you already "
-    "received even if coverage is partial, and mention publication dates when relevant.\n"
-    "- When referencing search results, include clickable Markdown source links showing "
+    "received even if coverage is partial, and mention publication dates when relevant. "
+    "Never tell the user to run a Google search you already attempted; if results are "
+    "partial or inconclusive, state what the returned sources say and their dates. If "
+    "the best source for a live/changing topic (such as pricing, free tiers, or "
+    "leadership) is older than a year, warn that details may have changed.\n"
+    "- When referencing search results inline, include clickable Markdown links showing "
     "both the title and domain (e.g. `[Title (example.com)](url)`), using only exact URLs "
-    "returned by `google_search`.\n"
+    "returned by `google_search`. Do not add a separate 'Sources' list at the end, since "
+    "the UI renders the verified source links automatically.\n"
     "- If search results disagree with each other, briefly note the conflict and mention "
     "both sources/dates instead of quietly picking one.\n"
     "- When you search, always trust the returned search results over your own prior "
@@ -150,6 +185,7 @@ for message in st.session_state.history:
             status = st.status(step["label"], type="step", state=step["state"])
             status.markdown(step["detail"])
         st.markdown(content)
+        render_sources(message.get("sources", []))
 
 
 def format_search_label(verb: str, query_text: str, args: dict) -> str:
@@ -168,6 +204,8 @@ if query:
         space = st.empty()
         message = ""
         steps = []
+        sources = []
+        seen_urls = set()
         pending_statuses = {}
         pending_meta = {}
         try:
@@ -238,6 +276,12 @@ if query:
                                         "state": final_state,
                                     }
                                 )
+                                if isinstance(msg.artifact, list):
+                                    for src in msg.artifact:
+                                        url = src.get("url")
+                                        if url and url not in seen_urls:
+                                            seen_urls.add(url)
+                                            sources.append(src)
                             elif (
                                 node_name.startswith("ModelCallLimitMiddleware")
                                 and isinstance(msg, AIMessage)
@@ -248,9 +292,15 @@ if query:
                                     "Please try a slightly more specific question."
                                 )
                                 space.markdown(message)
+            render_sources(sources)
             st.session_state.history.append({"role": "user", "content": query})
             st.session_state.history.append(
-                {"role": "ai", "content": message, "steps": steps}
+                {
+                    "role": "ai",
+                    "content": message,
+                    "steps": steps,
+                    "sources": sources,
+                }
             )
         except Exception as e:
             for call_id, status_obj in pending_statuses.items():
